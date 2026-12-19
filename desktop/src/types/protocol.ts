@@ -31,6 +31,7 @@ export interface ConnectedPeer {
   connectedAt: number;
   temperatureC?: number;
   overheatPaused: boolean;
+  peerIp?: string;
 }
 
 export interface ChatMessage {

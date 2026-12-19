@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, head, post};
@@ -14,7 +14,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -43,6 +43,7 @@ pub struct ActiveSession {
     pub connected_at: i64,
     pub temperature_c: Option<f32>,
     pub overheat_paused: bool,
+    pub peer_ip: Option<String>,
 }
 
 pub struct ServerState {
@@ -89,12 +90,13 @@ pub async fn start_https_server(
     info!("TinySync HTTPS/WSS server listening on https://{addr}");
 
     axum_server::bind_rustls(addr, rustls_config)
-        .serve(app.into_make_service())
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await
         .map_err(|e| format!("Server error: {e}"))
 }
 
 async fn handle_session_request(
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<ServerState>>,
     Json(req): Json<HandshakeRequest>,
 ) -> impl IntoResponse {
@@ -169,6 +171,7 @@ async fn handle_session_request(
                 connected_at: Utc::now().timestamp_millis(),
                 temperature_c: None,
                 overheat_paused: false,
+                peer_ip: Some(remote_addr.ip().to_string()),
             });
         }
         state.session_notify.notify_waiters();
@@ -260,6 +263,7 @@ async fn handle_ws_socket(socket: WebSocket, state: Arc<ServerState>, token: Str
                 connected_at: now,
                 temperature_c: session.temperature_c,
                 overheat_paused: session.overheat_paused,
+                peer_ip: session.peer_ip.clone(),
             })
         } else {
             return;
@@ -443,6 +447,14 @@ async fn handle_incoming_envelope(state: &Arc<ServerState>, raw: &str) -> bool {
                         "overheatPaused": true,
                     }),
                 );
+                if let Some(mirror_ctx) = state.app.try_state::<crate::mirror::MirrorContext>() {
+                    let mgr = Arc::clone(&mirror_ctx.manager);
+                    let temp = payload.temperature_c;
+                    let threshold = payload.threshold_c;
+                    tokio::spawn(async move {
+                        mgr.handle_phone_overheat(temp, threshold).await;
+                    });
+                }
             }
         }
         "ping" => {

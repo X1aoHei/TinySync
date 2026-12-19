@@ -146,15 +146,11 @@ class TinySyncService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForeground()
-
         when (intent?.action) {
             ACTION_DISCONNECT -> {
                 client.disconnect(sendClose = true)
                 cancelOverheatNotification()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                isForegroundStarted = false
-                stopSelf()
+                demoteFromForeground()
                 return START_NOT_STICKY
             }
 
@@ -162,6 +158,18 @@ class TinySyncService : Service() {
                 val text = intent.getStringExtra(EXTRA_CLIPBOARD_TEXT)
                 if (!text.isNullOrBlank()) {
                     client.sendClipboardText(text, source = "manual")
+                }
+            }
+
+            ACTION_START -> {
+                val conn = client.connectionState.value
+                if (conn is ConnectionState.Connecting || conn is ConnectionState.Connected) {
+                    ensureForeground()
+                } else {
+                    // Satisfy startForegroundService() contract if state flipped before onStartCommand ran
+                    ensureForeground()
+                    demoteFromForeground()
+                    return START_NOT_STICKY
                 }
             }
         }
@@ -172,15 +180,13 @@ class TinySyncService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         client.disconnect(sendClose = true)
         cancelOverheatNotification()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        isForegroundStarted = false
-        stopSelf()
+        demoteFromForeground()
     }
 
     override fun onDestroy() {
         activeInstance = null
         cancelOverheatNotification()
-        client.disconnect(sendClose = true)
+        client.shutdown()
         thermalGuard.stop()
         serviceScope.cancel()
         super.onDestroy()
@@ -210,7 +216,20 @@ class TinySyncService : Service() {
                     cancelOverheatNotification()
                 }
                 prevOverheatTripped = thermal.isOverheatTripped
-                if (!isForegroundStarted) return@collect
+
+                val shouldRunForeground = conn is ConnectionState.Connecting || conn is ConnectionState.Connected
+                if (shouldRunForeground) {
+                    promoteToForeground()
+                } else {
+                    if (isForegroundStarted) {
+                        demoteFromForeground()
+                    }
+                    lastConnKey = null
+                    lastTripped = null
+                    lastNotifiedHalfDeg = null
+                    lastNotifyElapsedMs = 0L
+                    return@collect
+                }
 
                 val connKey = when (conn) {
                     is ConnectionState.Connected -> "connected:${conn.pc.deviceName}"
@@ -238,6 +257,27 @@ class TinySyncService : Service() {
                 }
             }
         }
+    }
+
+    private fun promoteToForeground() {
+        if (isForegroundStarted) return
+        val startIntent = Intent(this, TinySyncService::class.java).apply {
+            action = ACTION_START
+        }
+        runCatching {
+            ContextCompat.startForegroundService(this, startIntent)
+        }.onFailure {
+            runCatching { startService(startIntent) }
+        }
+        ensureForeground()
+    }
+
+    private fun demoteFromForeground() {
+        if (isForegroundStarted) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            isForegroundStarted = false
+        }
+        stopSelf()
     }
 
     private fun ensureForeground() {

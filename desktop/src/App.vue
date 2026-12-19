@@ -13,6 +13,7 @@ import {
   Flame,
   FolderOpen,
   Image as ImageIcon,
+  MonitorSmartphone,
   Paperclip,
   PauseCircle,
   QrCode,
@@ -186,6 +187,14 @@ async function openDownloadsDir() {
     await invoke("open_downloads_dir");
   } catch (err) {
     console.warn("Failed to open downloads directory:", err);
+  }
+}
+
+async function openMirrorWindow() {
+  try {
+    await invoke("open_mirror_window");
+  } catch (err) {
+    errorBanner.value = `打开投屏小窗失败：${String(err)}`;
   }
 }
 
@@ -581,6 +590,19 @@ onUnmounted(() => {
       <!-- Sidebar Bottom Actions -->
       <div class="space-y-1 border-t border-slate-800 px-4 py-3">
         <button
+          class="flex w-full items-center justify-between rounded-lg bg-indigo-600/15 px-2 py-1.5 text-xs text-indigo-200 hover:bg-indigo-600/25"
+          @click="openMirrorWindow"
+        >
+          <span class="flex items-center gap-2 font-medium">
+            <MonitorSmartphone class="h-4 w-4 text-indigo-400" />
+            手机投屏控制
+          </span>
+          <span class="rounded bg-indigo-500/25 px-1.5 py-0.5 text-[10px] text-indigo-300">
+            独立小窗
+          </span>
+        </button>
+
+        <button
           class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs text-slate-300 hover:bg-slate-800/70"
           @click="openDownloadsDir"
         >
@@ -703,6 +725,8 @@ onUnmounted(() => {
                   <img
                     :src="msg.previewDataUrl"
                     :alt="msg.fileName || '图片预览'"
+                    loading="lazy"
+                    decoding="async"
                     class="max-h-56 w-full rounded-xl object-contain cursor-pointer transition-opacity hover:opacity-95"
                     @click="openLightbox(msg.previewDataUrl, msg.fileName)"
                   />

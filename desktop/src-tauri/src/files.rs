@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +26,8 @@ const STREAM_CHUNK_SIZE: usize = 64 * 1024; // 64 KB
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(150);
 const MAX_PREVIEW_DIM: u32 = 512;
 const PREVIEW_JPEG_QUALITY: u8 = 75;
+const MAX_STAGED_IMAGES: usize = 50;
+const MAX_TEMP_OFFERED_FILES: usize = 50;
 
 #[derive(Debug, Clone)]
 pub struct OfferedFile {
@@ -91,11 +93,39 @@ pub struct FileRegistry {
     pub offered_files: HashMap<String, OfferedFile>,
     pub upload_meta: HashMap<String, UploadMeta>,
     pub staged_images: HashMap<String, StagedFile>,
+    temp_offered_order: VecDeque<String>,
+    staged_order: VecDeque<String>,
 }
 
 impl FileRegistry {
-    pub fn register_offered(&mut self, file: OfferedFile) {
-        self.offered_files.insert(file.file_id.clone(), file);
+    /// Registers an offered file and returns any evicted temp file paths to delete outside the lock.
+    pub fn register_offered(&mut self, file: OfferedFile) -> Vec<PathBuf> {
+        let mut evicted = Vec::new();
+        let file_id = file.file_id.clone();
+        let is_temp = file.is_temp;
+        let new_path = file.path.clone();
+
+        if let Some(prev) = self.offered_files.insert(file_id.clone(), file) {
+            if prev.is_temp && prev.path != new_path {
+                evicted.push(prev.path);
+            }
+        }
+
+        if is_temp {
+            self.temp_offered_order.retain(|id| id != &file_id);
+            self.temp_offered_order.push_back(file_id);
+            while self.temp_offered_order.len() > MAX_TEMP_OFFERED_FILES {
+                if let Some(old_id) = self.temp_offered_order.pop_front() {
+                    if let Some(old) = self.offered_files.remove(&old_id) {
+                        if old.is_temp {
+                            evicted.push(old.path);
+                        }
+                    }
+                }
+            }
+        }
+
+        evicted
     }
 
     pub fn get_offered(&self, file_id: &str) -> Option<OfferedFile> {
@@ -114,16 +144,34 @@ impl FileRegistry {
         self.upload_meta.remove(file_id);
     }
 
-    pub fn register_staged(&mut self, staged: StagedFile) {
+    /// Registers a staged incoming file and returns any evicted temp file paths to delete outside the lock.
+    pub fn register_staged(&mut self, staged: StagedFile) -> Vec<PathBuf> {
+        let mut evicted = Vec::new();
+        let file_id = staged.file_id.clone();
         let new_path = staged.temp_path.clone();
-        if let Some(prev) = self.staged_images.insert(staged.file_id.clone(), staged) {
+
+        if let Some(prev) = self.staged_images.insert(file_id.clone(), staged) {
             if prev.temp_path != new_path {
-                let _ = std::fs::remove_file(&prev.temp_path);
+                evicted.push(prev.temp_path);
             }
         }
+
+        self.staged_order.retain(|id| id != &file_id);
+        self.staged_order.push_back(file_id);
+        while self.staged_images.len() > MAX_STAGED_IMAGES {
+            let Some(old_id) = self.staged_order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.staged_images.remove(&old_id) {
+                evicted.push(old.temp_path);
+            }
+        }
+
+        evicted
     }
 
     pub fn remove_staged(&mut self, file_id: &str) -> Option<StagedFile> {
+        self.staged_order.retain(|id| id != file_id);
         self.staged_images.remove(file_id)
     }
 
@@ -139,7 +187,16 @@ impl FileRegistry {
         for (_, staged) in self.staged_images.drain() {
             temp_paths.push(staged.temp_path);
         }
+        self.temp_offered_order.clear();
+        self.staged_order.clear();
         temp_paths
+    }
+}
+
+/// Deletes temporary files asynchronously outside any registry mutex.
+pub async fn remove_temp_paths(paths: Vec<PathBuf>) {
+    for path in paths {
+        let _ = fs::remove_file(path).await;
     }
 }
 
@@ -149,9 +206,7 @@ pub async fn clear_registry_and_cleanup(registry: &tokio::sync::Mutex<FileRegist
         let mut guard = registry.lock().await;
         guard.clear()
     };
-    for path in temp_paths {
-        let _ = fs::remove_file(path).await;
-    }
+    remove_temp_paths(temp_paths).await;
 }
 
 /// Removes stale temporary clipboard and preview staging directories.
@@ -772,7 +827,7 @@ async fn handle_upload_put_inner(
             None
         };
 
-        {
+        let evicted = {
             let mut registry = state.file_registry.lock().await;
             registry.remove_upload(file_id);
             registry.register_staged(StagedFile {
@@ -780,8 +835,9 @@ async fn handle_upload_put_inner(
                 temp_path: staged_path.clone(),
                 name: sanitized_name.clone(),
                 size: final_size,
-            });
-        }
+            })
+        };
+        remove_temp_paths(evicted).await;
 
         info!(
             "Incoming {} staged for manual save at {:?} ({final_size} bytes)",

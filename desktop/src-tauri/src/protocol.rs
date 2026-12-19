@@ -136,6 +136,7 @@ pub struct ConnectedPeerEvent {
     pub connected_at: i64,
     pub temperature_c: Option<f32>,
     pub overheat_paused: bool,
+    pub peer_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -45,15 +45,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -120,6 +113,8 @@ import com.tinysync.thermal.ThermalState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
@@ -140,6 +135,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var discovery: LanDiscovery
     private val boundService = MutableStateFlow<TinySyncService?>(null)
     private val pendingShare = MutableStateFlow<PendingSharePayload?>(null)
+    private var pendingQrConnect: Pair<DiscoveredPc, String?>? = null
     private var isServiceBound = false
 
     private val thumbnailCache: LruCache<String, ImageBitmap> = run {
@@ -164,12 +160,11 @@ class MainActivity : ComponentActivity() {
             return@registerForActivityResult
         }
         val (pc, qrToken) = parsed
-        TinySyncService.start(this)
         val svc = boundService.value ?: TinySyncService.activeInstance
         if (svc != null) {
             svc.client.connect(pc, qrToken)
         } else {
-            Toast.makeText(this, "后台服务初始化中，请稍后重试", Toast.LENGTH_SHORT).show()
+            pendingQrConnect = pc to qrToken
         }
     }
 
@@ -188,13 +183,15 @@ class MainActivity : ComponentActivity() {
             val binder = service as? TinySyncService.LocalBinder ?: return
             val svc = binder.getService()
             boundService.value = svc
-            isServiceBound = true
+            pendingQrConnect?.let { (pc, token) ->
+                pendingQrConnect = null
+                svc.client.connect(pc, token)
+            }
             flushPendingShareIfConnected(svc)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             boundService.value = null
-            isServiceBound = false
         }
     }
 
@@ -202,8 +199,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         requestNotificationPermissionIfNeeded()
-        TinySyncService.start(this)
-        bindService(Intent(this, TinySyncService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
+        isServiceBound = bindService(
+            Intent(this, TinySyncService::class.java),
+            serviceConnection,
+            Context.BIND_AUTO_CREATE,
+        )
 
         discovery = LanDiscovery(lifecycleScope)
 
@@ -232,10 +232,12 @@ class MainActivity : ComponentActivity() {
 
                 val fallbackConnectionFlow = remember { MutableStateFlow<ConnectionState>(ConnectionState.Disconnected) }
                 val fallbackChatItemsFlow = remember { MutableStateFlow<List<ChatItem>>(emptyList()) }
+                val fallbackTransferProgressFlow = remember { MutableStateFlow<Map<String, Long>>(emptyMap()) }
                 val fallbackThermalFlow = remember { MutableStateFlow(ThermalState()) }
 
                 val connectionStateFlow = service?.client?.connectionState ?: fallbackConnectionFlow
                 val chatItemsFlow = service?.client?.chatItems ?: fallbackChatItemsFlow
+                val transferProgressFlow = service?.client?.transferProgress ?: fallbackTransferProgressFlow
                 val thermalFlow = service?.thermalGuard?.state ?: fallbackThermalFlow
 
                 val connectionState by connectionStateFlow.collectAsState()
@@ -278,11 +280,11 @@ class MainActivity : ComponentActivity() {
                     devicesFlow = discovery.devices,
                     connectionState = connectionState,
                     chatItemsFlow = chatItemsFlow,
+                    transferProgressFlow = transferProgressFlow,
                     thermalFlow = thermalFlow,
                     hasPendingShare = sharePayload != null,
                     thumbnailCache = thumbnailCache,
                     onConnectPc = { pc, qrToken ->
-                        TinySyncService.start(this@MainActivity)
                         service?.client?.connect(pc, qrToken)
                     },
                     onScanQrCode = {
@@ -394,6 +396,7 @@ private fun TinySyncRootScreen(
     devicesFlow: StateFlow<List<DiscoveredPc>>,
     connectionState: ConnectionState,
     chatItemsFlow: StateFlow<List<ChatItem>>,
+    transferProgressFlow: StateFlow<Map<String, Long>>,
     thermalFlow: StateFlow<ThermalState>,
     hasPendingShare: Boolean,
     thumbnailCache: LruCache<String, ImageBitmap>,
@@ -442,6 +445,7 @@ private fun TinySyncRootScreen(
                     SessionChatStream(
                         modifier = Modifier.weight(1f),
                         chatItemsFlow = chatItemsFlow,
+                        transferProgressFlow = transferProgressFlow,
                         thumbnailCache = thumbnailCache,
                         onSendText = onSendText,
                         onPickFiles = onPickFiles,
@@ -714,7 +718,7 @@ private fun DiscoveryScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Default.QrCodeScanner,
+                    imageVector = AppIcons.QrCodeScanner,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(18.dp),
@@ -734,7 +738,7 @@ private fun DiscoveryScreen(
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(AppIcons.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("手动连接")
             }
@@ -821,6 +825,7 @@ private fun DiscoveryScreen(
 private fun SessionChatStream(
     modifier: Modifier,
     chatItemsFlow: StateFlow<List<ChatItem>>,
+    transferProgressFlow: StateFlow<Map<String, Long>>,
     thumbnailCache: LruCache<String, ImageBitmap>,
     onSendText: (String) -> Unit,
     onPickFiles: () -> Unit,
@@ -852,6 +857,7 @@ private fun SessionChatStream(
             ) { item ->
                 ChatItemRow(
                     item = item,
+                    transferProgressFlow = transferProgressFlow,
                     thumbnailCache = thumbnailCache,
                     onDownloadFile = onDownloadFile,
                     onRetryUpload = onRetryUpload,
@@ -885,7 +891,7 @@ private fun ChatInputBar(
     ) {
         IconButton(onClick = onPickFiles) {
             Icon(
-                imageVector = Icons.Default.AttachFile,
+                imageVector = AppIcons.AttachFile,
                 contentDescription = "选择文件",
                 tint = Color(0xFF38BDF8),
             )
@@ -924,6 +930,7 @@ private fun ChatInputBar(
 @Composable
 private fun ChatItemRow(
     item: ChatItem,
+    transferProgressFlow: StateFlow<Map<String, Long>>,
     thumbnailCache: LruCache<String, ImageBitmap>,
     onDownloadFile: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
@@ -974,7 +981,7 @@ private fun ChatItemRow(
                                 color = Color(0xFF94A3B8),
                             )
                             Icon(
-                                imageVector = Icons.Default.ContentCopy,
+                                imageVector = AppIcons.ContentCopy,
                                 contentDescription = "复制",
                                 tint = Color(0xFF94A3B8),
                                 modifier = Modifier
@@ -994,6 +1001,7 @@ private fun ChatItemRow(
                 FileTransferCard(
                     item = item,
                     isOutgoing = isOutgoing,
+                    transferProgressFlow = transferProgressFlow,
                     thumbnailCache = thumbnailCache,
                     onDownloadFile = onDownloadFile,
                     onRetryUpload = onRetryUpload,
@@ -1009,14 +1017,19 @@ private fun ChatItemRow(
 private fun FileTransferCard(
     item: ChatItem,
     isOutgoing: Boolean,
+    transferProgressFlow: StateFlow<Map<String, Long>>,
     thumbnailCache: LruCache<String, ImageBitmap>,
     onDownloadFile: (String) -> Unit,
     onRetryUpload: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val state = item.transferState ?: TransferState.OFFERED
+    val liveProgressBytes by remember(item.fileId, transferProgressFlow) {
+        transferProgressFlow.map { map -> item.fileId?.let { map[it] } }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val transferredBytes = liveProgressBytes ?: item.transferredBytes
     val total = item.fileSize ?: 0L
-    val progress = if (total > 0L) (item.transferredBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+    val progress = if (total > 0L) (transferredBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
     val isImage = item.kind == ChatItemKind.IMAGE
     val bgColor = if (isOutgoing) Color(0xFF1E1B4B) else Color(0xFF0F172A)
 
@@ -1089,7 +1102,7 @@ private fun FileTransferCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Image,
+                            imageVector = AppIcons.Image,
                             contentDescription = null,
                             tint = Color(0xFF7DD3FC),
                             modifier = Modifier.size(13.dp),
@@ -1127,7 +1140,7 @@ private fun FileTransferCard(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = if (isImage) Icons.Default.Image else Icons.Default.Description,
+                    imageVector = if (isImage) AppIcons.Image else AppIcons.Description,
                     contentDescription = null,
                     tint = Color(0xFF38BDF8),
                     modifier = Modifier.size(28.dp),
@@ -1167,7 +1180,7 @@ private fun FileTransferCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "${formatBytes(item.transferredBytes)} / ${formatBytes(total)}",
+                        text = "${formatBytes(transferredBytes)} / ${formatBytes(total)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF94A3B8),
                     )
@@ -1189,7 +1202,7 @@ private fun FileTransferCard(
                     contentPadding = PaddingValues(vertical = 6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Download,
+                        imageVector = AppIcons.Download,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(16.dp),
@@ -1208,7 +1221,7 @@ private fun FileTransferCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (state == TransferState.ERROR) "断点重试下载" else "点击开始下载")
                 }

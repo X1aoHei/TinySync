@@ -1,6 +1,7 @@
 mod clipboard;
 mod discovery;
 mod files;
+mod mirror;
 mod protocol;
 mod server;
 mod tls;
@@ -21,9 +22,15 @@ use crate::clipboard::{
     hash_text_async, spawn_clipboard_watcher, write_local_clipboard_text, EchoGuard,
 };
 use crate::discovery::spawn_udp_beacon;
+use crate::mirror::{
+    connect_wireless_adb, enable_usb_wireless_adb, get_mirror_state, list_adb_devices,
+    mdns::AdbMdnsWatcher, open_mirror_window, pair_wireless_adb, session::MirrorManager,
+    start_adb_wireless_discovery, start_mirror, stop_adb_wireless_discovery, stop_mirror,
+    MirrorContext,
+};
 use crate::files::{
     build_image_preview_data_url, clear_registry_and_cleanup, ensure_downloads_dir, guess_mime,
-    move_file, resolve_unique_path, sweep_temp_dirs, FileRegistry, OfferedFile,
+    move_file, remove_temp_paths, resolve_unique_path, sweep_temp_dirs, FileRegistry, OfferedFile,
 };
 use crate::protocol::{
     ChatMessageDto, ClipboardTextPayload, ConnectedPeerEvent, FileOfferPayload, FileProgressEvent,
@@ -53,6 +60,7 @@ async fn get_active_session(ctx: State<'_, AppContext>) -> Result<Option<Connect
                 connected_at: s.connected_at,
                 temperature_c: s.temperature_c,
                 overheat_paused: s.overheat_paused,
+                peer_ip: s.peer_ip.clone(),
             })
         } else {
             None
@@ -220,7 +228,8 @@ async fn send_files(
             None
         };
 
-        ctx.server_state
+        let evicted = ctx
+            .server_state
             .file_registry
             .lock()
             .await
@@ -231,6 +240,7 @@ async fn send_files(
                 mime: mime.clone(),
                 is_temp: false,
             });
+        remove_temp_paths(evicted).await;
 
         let env = WsEnvelope {
             id: msg_id.clone(),
@@ -292,11 +302,13 @@ async fn save_received_image(
     let final_path = resolve_unique_path(&downloads_dir, &staged.name);
 
     if let Err(err) = move_file(&staged.temp_path, &final_path).await {
-        ctx.server_state
+        let evicted = ctx
+            .server_state
             .file_registry
             .lock()
             .await
             .register_staged(staged);
+        remove_temp_paths(evicted).await;
         return Err(format!("保存文件失败: {err}"));
     }
 
@@ -427,10 +439,18 @@ pub fn run() {
             ));
 
             let state_for_quit = Arc::clone(&server_state);
+            let mirror_manager = Arc::new(MirrorManager::new(app.handle().clone()));
+            let mirror_mdns = Arc::new(AdbMdnsWatcher::new(app.handle().clone()));
+            let mirror_for_quit = Arc::clone(&mirror_manager);
+            let mdns_for_quit = Arc::clone(&mirror_mdns);
 
             app.manage(AppContext {
                 server_info,
                 server_state,
+            });
+            app.manage(MirrorContext {
+                manager: mirror_manager,
+                mdns: mirror_mdns,
             });
 
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -456,8 +476,12 @@ pub fn run() {
                     }
                     "quit" => {
                         let app_handle = app.clone();
-                        let state = Arc::clone(&state_for_quit);
-                        tauri::async_runtime::spawn(async move {
+                            let state = Arc::clone(&state_for_quit);
+                            let mirror_mgr = Arc::clone(&mirror_for_quit);
+                            let mdns_mgr = Arc::clone(&mdns_for_quit);
+                            tauri::async_runtime::spawn(async move {
+                                mdns_mgr.stop().await;
+                                mirror_mgr.stop().await;
                             if let Some(session) = state.active_session.lock().await.take() {
                                 state.session_notify.notify_waiters();
                                 if let Some(tx) = session.tx {
@@ -505,8 +529,19 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if window.label() == "mirror" {
+                    if let Some(ctx) = window.app_handle().try_state::<MirrorContext>() {
+                        let mgr = Arc::clone(&ctx.manager);
+                        let mdns = Arc::clone(&ctx.mdns);
+                        tauri::async_runtime::spawn(async move {
+                            mdns.stop().await;
+                            mgr.stop().await;
+                        });
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -520,7 +555,17 @@ pub fn run() {
             send_clipboard_text,
             send_files,
             save_received_image,
-            open_downloads_dir
+            open_downloads_dir,
+            list_adb_devices,
+            pair_wireless_adb,
+            connect_wireless_adb,
+            enable_usb_wireless_adb,
+            open_mirror_window,
+            start_adb_wireless_discovery,
+            stop_adb_wireless_discovery,
+            start_mirror,
+            stop_mirror,
+            get_mirror_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running TinySync desktop application");

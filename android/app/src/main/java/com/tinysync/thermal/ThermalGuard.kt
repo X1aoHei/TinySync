@@ -132,6 +132,7 @@ class ThermalGuard(
     }
 
     private fun updateTemperature(tempC: Float) {
+        if (_state.value.temperatureC == tempC) return
         var shouldTrip = false
         _state.update { cur ->
             shouldTrip = !cur.isOverheatTripped && tempC >= cur.thresholdC
@@ -166,6 +167,7 @@ class ThermalGuard(
         var trippedState: ThermalState? = null
         _state.update { cur ->
             if (cur.isOverheatTripped) {
+                trippedState = null
                 cur
             } else {
                 cur.copy(

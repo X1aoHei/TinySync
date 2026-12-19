@@ -1,19 +1,47 @@
 # Node & Frontend
 node_modules/
 dist/
+.vite/
 *.local
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 
 # Rust & Tauri
 target/
 desktop/src-tauri/gen/
+*.pdb
 
 # Android & Gradle
 .gradle/
+.kotlin/
+.cxx/
 build/
+captures/
 local.properties
+*.apk
+*.aab
 *.iml
+
+# Signing Keys & Secrets
+*.jks
+*.keystore
+keystore.properties
+.env
+.env.*
+*.pem
+*.key
+
+# IDE & Editors
 .idea/
+.vscode/
+*.swp
+*.swo
+*~
 
 # OS
 .DS_Store
 Thumbs.db
+desktop.ini

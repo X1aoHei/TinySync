@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::files::{build_rgba_preview_data_url, OfferedFile};
+use crate::files::{build_rgba_preview_data_url, remove_temp_paths, OfferedFile};
 use crate::protocol::{
     ChatMessageDto, ClipboardImagePayload, ClipboardTextPayload, WsEnvelope,
     AUTO_DOWNLOAD_LIMIT_BYTES,
@@ -148,15 +148,23 @@ async fn save_rgba_and_build_preview(
         let clip_dir = std::env::temp_dir().join("tinysync_clip");
         std::fs::create_dir_all(&clip_dir).map_err(|e| e.to_string())?;
         let file_path = clip_dir.join(format!("{file_id}.png"));
-        image::save_buffer_with_format(
-            &file_path,
-            &rgba,
-            width,
-            height,
-            image::ColorType::Rgba8,
-            image::ImageFormat::Png,
-        )
-        .map_err(|e| e.to_string())?;
+        {
+            let file = std::fs::File::create(&file_path).map_err(|e| e.to_string())?;
+            let writer = std::io::BufWriter::new(file);
+            let encoder = image::codecs::png::PngEncoder::new_with_quality(
+                writer,
+                image::codecs::png::CompressionType::Fast,
+                image::codecs::png::FilterType::Sub,
+            );
+            image::ImageEncoder::write_image(
+                encoder,
+                &rgba,
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| e.to_string())?;
+        }
         let size = std::fs::metadata(&file_path)
             .map_err(|e| e.to_string())?
             .len();
@@ -346,7 +354,7 @@ pub async fn spawn_clipboard_watcher(state: Arc<ServerState>) {
                 let msg_id = Uuid::new_v4().to_string();
                 let auto_download = size <= AUTO_DOWNLOAD_LIMIT_BYTES;
 
-                state
+                let evicted = state
                     .file_registry
                     .lock()
                     .await
@@ -357,6 +365,7 @@ pub async fn spawn_clipboard_watcher(state: Arc<ServerState>) {
                         mime: "image/png".to_string(),
                         is_temp: true,
                     });
+                remove_temp_paths(evicted).await;
 
                 let env = WsEnvelope {
                     id: msg_id.clone(),

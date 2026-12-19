@@ -56,11 +56,9 @@ flowchart LR
 ### 2.1 Android 11+ 无线调试（免插线，推荐）
 1. **首次配对（仅需一次）**：
    - 手机进入「开发者选项 → 无线调试 → 使用配对码配对设备」，获得 `IP:配对端口` 和 `6位配对码`。
-   - TinySync 桌面端提供简洁引导弹窗，填入后 Rust 执行：`adb pair <ip>:<pairPort> <code6>`。
+   - TinySync 桌面端提供简洁引导弹窗（**自动预填已连接手机的局域网 IP**，用户只需填 5 位端口与 6 位配对码），Rust 执行：`adb pair <ip>:<pairPort> <code6>`。
 2. **建立无线连接**：
-   - 桌面端可通过两种方式获取连接端口：
-     - **自动发现**：监听 mDNS `_adb-tls-connect._tcp.local`（手机开启无线调试后会自动广播端口）；
-     - **手动输入**：填入无线调试主界面显示的 `IP:连接端口`。
+   - 填入无线调试主界面显示的连接端口（IP 仍自动预填，MVP 阶段不引入 mDNS 监听以避免 Windows 防火墙/内网兼容坑）。
    - Rust 执行：`adb connect <ip>:<connectPort>`。
 
 ### 2.2 USB 一键转无线（适配 Android 10 及更早机型）
@@ -128,9 +126,10 @@ Rust 后端通过 `adb push scrcpy-server /data/local/tmp/tinysync-scrcpy.jar` �
 
 ## 4. 桌面端反控交互设计（鼠标、键盘、快捷键、拖放）
 
-### 4.1 坐标映射与旋转自适应
-- 视频流宽高 `(videoW, videoH)` 在手机横竖屏切换时会动态变化（`scrcpy` 会推送新尺寸的 SPS/PPS）。
-- 前端监听 `VideoFrame.displayWidth / displayHeight` 变化，动态调整 `<canvas>` 逻辑尺寸与容器等比缩放（`object-fit: contain`）。
+### 4.1 独立可置顶小窗、坐标映射与零黑边横竖屏自适应
+- **窗口形态（Tauri 多窗口）**：投屏采用独立的悬浮小窗（`mirror` 窗口），支持一键 **「置顶（Always-on-Top）」**，像一台悬浮手机摆在桌面角落，不挤压主聊天窗口，同时独立支持文件拖放直传。
+- **零黑边宽高比自适应**：视频流宽高 `(videoW, videoH)` 在手机横竖屏切换时会动态变化（`scrcpy` 会推送新尺寸的 SPS/PPS）。前端监听 `VideoFrame.displayWidth / displayHeight` 变化后，通过 Tauri Window API 自动按手机真实宽高比调整独立小窗尺寸（竖屏修长手机框 ↔ 横屏宽屏框），拖拽缩放时也保持比例锁，做到**零黑边**。
+- **透明 IME 中文输入代理**：在投屏画布上叠加一个 1×1 不可见 `<input>`，点击画布即保持聚焦；英文/回车/退格直接走 `TYPE_INJECT_KEYCODE` / `TYPE_INJECT_TEXT`，中文输入法选词触发 `compositionend` 时自动经 `TYPE_SET_CLIPBOARD(paste=true)` 无感上屏到手机当前输入框。
 - 鼠标在 `<canvas>` 内的点击坐标 `(clientX, clientY)` 换算为手机真实像素坐标：
   $$x_{phone} = \text{clamp}\left(\left\lfloor \frac{clientX - rect.left}{rect.width} \times videoW \right\rfloor,\ 0,\ videoW - 1\right)$$
   $$y_{phone} = \text{clamp}\left(\left\lfloor \frac{clientY - rect.top}{rect.height} \times videoH \right\rfloor,\ 0,\ videoH - 1\right)$$
@@ -207,8 +206,8 @@ TinySync/
 ```
 
 ### 6.2 `adb` 与 `scrcpy-server` 依赖策略（遵循 D 盘规范）
-- **`adb.exe`**：优先复用系统 `PATH` 或 `ANDROID_HOME`（如 `D:\Android\Sdk\platform-tools\adb.exe`）；未来打正式安装包时可将精简版 `adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`（共 ~2.5 MB）作为 Tauri `externalBin` / `resources` 随包分发。
-- **`scrcpy-server`**：官方 Apache-2.0 开源协议，单个 JAR 文件仅 ~80 KB，可直接内嵌在 `desktop/src-tauri/resources/` 中，与协议版本号严格锁定（例如 `scrcpy-server v3.x`）。
+- **`scrcpy-server`**：官方 Apache-2.0 开源协议，单个 JAR 文件仅 ~80 KB，直接随仓库内嵌在 `desktop/src-tauri/resources/` 中，与协议版本号严格锁定（例如 `scrcpy-server v3.x`）。
+- **`adb.exe`**：优先自动探测并复用本机/D 盘已有版本（依次检查 `ANDROID_HOME/platform-tools/adb.exe`、`D:\Android\Sdk\platform-tools\adb.exe`、`PATH`），避免多版本 `adb` 抢占 5037 端口导致 daemon 反复重启；仅在最终打独立 Release 安装包给无环境用户分发时，内置精简版 `adb.exe` + DLL（~2.5 MB）作为兜底。
 
 ---
 

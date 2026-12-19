@@ -24,7 +24,7 @@ class LanDiscovery(
     private val udpPort: Int = DEFAULT_UDP_PORT,
 ) {
     companion object {
-        private const val SOCKET_TIMEOUT_MS = 2_000
+        private const val SOCKET_TIMEOUT_MS = 15_000
         private const val PRUNE_INTERVAL_MS = 3_000L
         private const val DEVICE_TTL_MS = 8_000L
     }
@@ -45,6 +45,7 @@ class LanDiscovery(
         if (listenJob?.isActive == true) return
 
         listenJob = scope.launch(Dispatchers.IO) {
+            if (!isActive) return@launch
             var socket: DatagramSocket? = null
             try {
                 socket = DatagramSocket(null).apply {
@@ -54,9 +55,10 @@ class LanDiscovery(
                 }
                 activeSocket = socket
                 val buffer = ByteArray(2048)
+                val packet = DatagramPacket(buffer, buffer.size)
 
                 while (isActive) {
-                    val packet = DatagramPacket(buffer, buffer.size)
+                    packet.length = buffer.size
                     try {
                         socket.receive(packet)
                     } catch (_: SocketTimeoutException) {
@@ -100,8 +102,9 @@ class LanDiscovery(
         pruneJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(PRUNE_INTERVAL_MS)
-                val cutoff = System.currentTimeMillis() - DEVICE_TTL_MS
                 synchronized(deviceMap) {
+                    if (deviceMap.isEmpty()) return@synchronized
+                    val cutoff = System.currentTimeMillis() - DEVICE_TTL_MS
                     val expiredIds = lastSeenMap.entries
                         .filter { it.value < cutoff }
                         .map { it.key }
