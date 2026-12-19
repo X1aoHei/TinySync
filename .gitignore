@@ -1,0 +1,19 @@
+# Node & Frontend
+node_modules/
+dist/
+*.local
+
+# Rust & Tauri
+target/
+desktop/src-tauri/gen/
+
+# Android & Gradle
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
