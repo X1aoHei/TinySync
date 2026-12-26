@@ -9,6 +9,7 @@ import {
   Clipboard,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   Flame,
   FolderOpen,
@@ -42,6 +43,7 @@ const connectedPeer = ref<ConnectedPeer | null>(null);
 const autoClipboardSync = ref(true);
 
 const MAX_MESSAGES = 200;
+const REPO_URL = "https://github.com/X1aoHei/TinySync";
 const messages = ref<ChatMessage[]>([]);
 const fileMessageMap = new Map<string, ChatMessage>();
 const inputText = ref("");
@@ -293,6 +295,15 @@ function toggleQrPanel() {
 
 function closeQrPanel() {
   showQrModal.value = false;
+}
+
+async function openRepoUrl() {
+  errorBanner.value = null;
+  try {
+    await invoke("open_repo_url");
+  } catch (err) {
+    errorBanner.value = `打开仓库地址失败：${String(err)}`;
+  }
 }
 
 function handleKeydown(e: KeyboardEvent) {
@@ -631,6 +642,19 @@ onUnmounted(() => {
           >
             {{ autoClipboardSync ? "已开启" : "已暂停" }}
           </span>
+        </button>
+
+        <button
+          type="button"
+          class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs text-slate-400 hover:bg-slate-800/70 hover:text-slate-200"
+          :title="REPO_URL"
+          @click="openRepoUrl"
+        >
+          <span class="flex items-center gap-2">
+            <ExternalLink class="h-3.5 w-3.5 text-slate-400" />
+            开源仓库
+          </span>
+          <span class="font-mono text-[10px] text-slate-500">X1aoHei/TinySync</span>
         </button>
       </div>
     </aside>

@@ -360,6 +360,37 @@ fn open_downloads_dir() -> Result<(), String> {
     Ok(())
 }
 
+const REPO_URL: &str = "https://github.com/X1aoHei/TinySync";
+
+#[tauri::command]
+fn open_repo_url() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(REPO_URL)
+            .spawn()
+            .map_err(|e| format!("无法打开仓库地址: {e}"))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(REPO_URL)
+            .spawn()
+            .map_err(|e| format!("无法打开仓库地址: {e}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(REPO_URL)
+            .spawn()
+            .map_err(|e| format!("无法打开仓库地址: {e}"))?;
+    }
+
+    Ok(())
+}
+
 pub fn run() {
     tracing_subscriber::fmt::init();
 
@@ -556,6 +587,7 @@ pub fn run() {
             send_files,
             save_received_image,
             open_downloads_dir,
+            open_repo_url,
             list_adb_devices,
             pair_wireless_adb,
             connect_wireless_adb,

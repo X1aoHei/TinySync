@@ -818,6 +818,49 @@ private fun DiscoveryScreen(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        val context = LocalContext.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { openRepoUrl(context) }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = AppIcons.Link,
+                contentDescription = null,
+                tint = Color(0xFF64748B),
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "GitHub · github.com/X1aoHei/TinySync",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF64748B),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private const val REPO_URL = "https://github.com/X1aoHei/TinySync"
+
+private fun openRepoUrl(context: Context) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching {
+        context.startActivity(intent)
+    }.onFailure {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("TinySync GitHub", REPO_URL))
+        Toast.makeText(context, "已复制仓库地址：$REPO_URL", Toast.LENGTH_SHORT).show()
     }
 }
 
